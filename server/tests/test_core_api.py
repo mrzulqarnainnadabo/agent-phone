@@ -7,6 +7,7 @@ import pytest
 from app import core_helpers
 from app.core_routes import register_core
 from app.core_routes_more import register_core_more
+import app.core_routes_more as core_routes_more
 from app.auth import router as auth_router
 from app.approval_create import consume_approved_action
 import app.auth as auth_module
@@ -189,6 +190,94 @@ def test_expired_approval_cannot_be_approved(client):
     assert any(item["id"] == approval["id"] for item in expired.json())
 
 
+def test_model_call_budget_reservations_are_atomic_under_concurrency(client, monkeypatch):
+    monkeypatch.setattr(core_helpers, "MODEL_DAILY_CALL_LIMIT", 3)
+
+    async def reserve_one():
+        db = await core_helpers.get_db()
+        try:
+            return await core_helpers.reserve_model_call(db, "thread-concurrency", "test-model")
+        finally:
+            await db.close()
+
+    async def reserve_many():
+        return await asyncio.gather(*(reserve_one() for _ in range(10)), return_exceptions=True)
+
+    results = asyncio.run(reserve_many())
+    successes = [item for item in results if isinstance(item, str)]
+    failures = [item for item in results if isinstance(item, HTTPException)]
+    assert len(successes) == 3
+    assert len(failures) == 7
+    assert all(item.status_code == 429 for item in failures)
+
+    async def count_rows():
+        db = await core_helpers.get_db()
+        try:
+            cur = await db.execute("SELECT COUNT(*) AS c FROM model_call_usage")
+            return (await cur.fetchone())["c"]
+        finally:
+            await db.close()
+
+    assert asyncio.run(count_rows()) == 3
+
+
+def test_database_initialization_uses_wal_and_busy_timeout(client):
+    async def read_pragmas():
+        db = await core_helpers.get_db()
+        try:
+            mode = await (await db.execute("PRAGMA journal_mode")).fetchone()
+            timeout = await (await db.execute("PRAGMA busy_timeout")).fetchone()
+            return mode[0], timeout[0]
+        finally:
+            await db.close()
+
+    assert asyncio.run(read_pragmas()) == ("wal", 5000)
+
+
+def test_rejected_model_reservation_records_no_usage_row(client, monkeypatch):
+    monkeypatch.setattr(core_helpers, "MODEL_DAILY_CALL_LIMIT", 1)
+
+    async def reserve_twice():
+        db = await core_helpers.get_db()
+        try:
+            await core_helpers.reserve_model_call(db, "thread-limit", "test-model")
+            with pytest.raises(HTTPException) as exc:
+                await core_helpers.reserve_model_call(db, "thread-limit", "test-model")
+            assert exc.value.status_code == 429
+            cur = await db.execute("SELECT COUNT(*) AS c FROM model_call_usage")
+            count = (await cur.fetchone())["c"]
+            cur = await db.execute("SELECT status FROM model_call_usage")
+            statuses = [row["status"] for row in await cur.fetchall()]
+            return count, statuses
+        finally:
+            await db.close()
+
+    count, statuses = asyncio.run(reserve_twice())
+    assert count == 1
+    assert statuses == ["reserved"]
+
+
+def test_failed_model_call_is_recorded_without_extra_reservation(client, monkeypatch):
+    monkeypatch.setattr(core_helpers, "MODEL_DAILY_CALL_LIMIT", 1)
+    monkeypatch.setattr(core_routes_more, "MODEL_DAILY_CALL_LIMIT", 1)
+
+    async def failing_model(messages, model):
+        raise HTTPException(502, "Provider failed")
+
+    monkeypatch.setattr(core_routes_more, "call_model", failing_model)
+    first = client.post("/api/v1/chat", headers=auth(), json={"message": "Fail please"})
+    assert first.status_code == 502
+    usage = client.get("/api/v1/usage", headers=auth()).json()
+    assert usage["calls_today"] == 1
+    assert usage["recent_calls"][0]["status"] == "failed"
+
+    second = client.post("/api/v1/chat", headers=auth(), json={"message": "Retry after failure"})
+    assert second.status_code == 429
+    usage_after = client.get("/api/v1/usage", headers=auth()).json()
+    assert usage_after["calls_today"] == 1
+    assert len(usage_after["recent_calls"]) == 1
+
+
 def test_approved_action_can_only_be_consumed_once(client):
     approval = client.post("/api/v1/approvals/demo", headers=auth()).json()
     decided = client.post(
@@ -225,6 +314,35 @@ def test_approved_action_can_only_be_consumed_once(client):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(consume())
     assert exc.value.status_code == 409
+
+
+def test_concurrent_approved_action_consumption_has_single_winner(client):
+    approval = client.post("/api/v1/approvals/demo", headers=auth()).json()
+    decided = client.post(
+        f"/api/v1/approvals/{approval['id']}/approve",
+        headers=auth(),
+        json={"note": "Approved"},
+    )
+    assert decided.status_code == 200
+
+    async def consume_one():
+        db = await core_helpers.get_db()
+        try:
+            return await consume_approved_action(
+                db, approval_id=approval["id"], expected_payload_hash=approval["payload_hash"]
+            )
+        finally:
+            await db.close()
+
+    async def consume_many():
+        return await asyncio.gather(*(consume_one() for _ in range(8)), return_exceptions=True)
+
+    results = asyncio.run(consume_many())
+    successes = [item for item in results if isinstance(item, dict)]
+    failures = [item for item in results if isinstance(item, HTTPException)]
+    assert len(successes) == 1
+    assert len(failures) == 7
+    assert all(item.status_code == 409 for item in failures)
 
 
 def test_create_approval_endpoint_stores_bound_action_payload(client):

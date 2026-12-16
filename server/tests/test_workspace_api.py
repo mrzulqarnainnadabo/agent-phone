@@ -74,6 +74,64 @@ def test_workspace_projects_tasks_and_checkpoints_persist(client):
     assert detail.json()["checkpoints"][0]["id"] == checkpoint["id"]
 
 
+UNSAFE_URLS = (
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "ftp://example.com/file",
+    "//example.com/no-scheme",
+    "http://",
+    "not a url",
+    "/relative/path",
+    "https://user:password@example.com/private",
+    "http://localhost:3000/",
+    "http://127.0.0.1/",
+    "http://10.0.0.5/",
+    "http://169.254.169.254/latest/meta-data",
+    "http://192.168.1.10/",
+    "http://[::1]/",
+    "http://intranet/path",
+)
+
+
+def test_workspace_rejects_unsafe_project_and_evidence_urls(client):
+    for bad_url in UNSAFE_URLS:
+        created = client.post(
+            "/api/v1/workspace/projects",
+            headers=headers(),
+            json={"name": "Unsafe link", "repository_url": bad_url},
+        )
+        assert created.status_code == 422, bad_url
+
+    project = client.post(
+        "/api/v1/workspace/projects",
+        headers=headers(),
+        json={"name": "Safe link", "repository_url": "https://github.com/example/project"},
+    ).json()
+    assert project["repository_url"] == "https://github.com/example/project"
+    for bad_url in UNSAFE_URLS:
+        patched = client.patch(
+            f"/api/v1/workspace/projects/{project['id']}",
+            headers=headers(),
+            json={"production_url": bad_url},
+        )
+        assert patched.status_code == 422, bad_url
+
+    for bad_url in UNSAFE_URLS:
+        checkpoint = client.post(
+            "/api/v1/workspace/checkpoints",
+            headers=headers(),
+            json={"project_id": project["id"], "summary": "Bad evidence", "evidence_urls": [bad_url]},
+        )
+        assert checkpoint.status_code == 422, bad_url
+
+    safe_project = client.post(
+        "/api/v1/workspace/projects",
+        headers=headers(),
+        json={"name": "Safe public link", "production_url": "https://example.com:8443/docs?x=1"},
+    )
+    assert safe_project.status_code == 200
+
+
 def test_workspace_rejects_unknown_project_for_task(client):
     response = client.post(
         "/api/v1/workspace/tasks",
