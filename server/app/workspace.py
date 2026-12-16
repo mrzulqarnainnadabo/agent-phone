@@ -1,12 +1,14 @@
 """Personal workspace API: projects, actionable tasks, checkpoints, decisions, and settings."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import uuid
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core_helpers import get_db, now_iso, require_auth
 
@@ -82,6 +84,45 @@ async def workspace_db():
         yield db
     finally:
         await db.close()
+def _is_public_hostname(hostname: str) -> bool:
+    host = hostname.rstrip(".").lower()
+    if not host or host == "localhost":
+        return False
+    if host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # External links must use a public DNS name; single-label intranet names are rejected.
+        return "." in host
+    return address.is_global
+
+
+def _clean_http_url(value: Optional[str], field_name: str) -> Optional[str]:
+    """Allow only public http(s) links without credentials so stored URLs cannot become unsafe href values."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 2048:
+        raise ValueError(f"{field_name} must be an http(s) URL")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() or ch == "\\" for ch in cleaned):
+        raise ValueError(f"{field_name} must be an http(s) URL")
+    try:
+        parsed = urlparse(cleaned)
+        valid_port = parsed.port is None or 1 <= parsed.port <= 65535
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be an http(s) URL") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"{field_name} must be an http(s) URL")
+    if not valid_port or parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{field_name} must be an http(s) URL")
+    if not _is_public_hostname(parsed.hostname):
+        raise ValueError(f"{field_name} must be a public http(s) URL")
+    return cleaned
+
+
 class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     description: str = Field(default="", max_length=4000)
@@ -90,6 +131,11 @@ class ProjectCreate(BaseModel):
     repository_url: Optional[str] = None
     production_url: Optional[str] = None
     documentation_url: Optional[str] = None
+
+    @field_validator("repository_url", "production_url", "documentation_url")
+    @classmethod
+    def validate_project_urls(cls, value: Optional[str], info) -> Optional[str]:
+        return _clean_http_url(value, info.field_name)
 
 
 class ProjectUpdate(BaseModel):
@@ -100,6 +146,11 @@ class ProjectUpdate(BaseModel):
     repository_url: Optional[str] = None
     production_url: Optional[str] = None
     documentation_url: Optional[str] = None
+
+    @field_validator("repository_url", "production_url", "documentation_url")
+    @classmethod
+    def validate_project_urls(cls, value: Optional[str], info) -> Optional[str]:
+        return _clean_http_url(value, info.field_name)
 
 
 class TaskCreate(BaseModel):
@@ -130,6 +181,17 @@ class CheckpointCreate(BaseModel):
     project_id: Optional[str] = None
     task_id: Optional[str] = None
     evidence_urls: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("evidence_urls")
+    @classmethod
+    def validate_evidence_urls(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for item in value:
+            url = _clean_http_url(item, "evidence_urls")
+            if not url:
+                raise ValueError("evidence_urls entries must be http(s) URLs")
+            cleaned.append(url)
+        return cleaned
 
 
 class DecisionCreate(BaseModel):
