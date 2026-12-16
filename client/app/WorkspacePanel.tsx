@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { expireSession, getSessionToken } from "./auth";
+import { safeHttpUrl } from "./url";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -310,8 +311,8 @@ export default function WorkspacePanel() {
             <div className="flex items-center justify-between text-xs text-gray-500">
               <span>{project.task_count ?? 0} tasks</span>
               <span className="flex gap-3">
-                {project.repository_url && <a href={project.repository_url} target="_blank" rel="noreferrer" className="text-sky-400 underline">Repository</a>}
-                {project.production_url && <a href={project.production_url} target="_blank" rel="noreferrer" className="text-sky-400 underline">Live app</a>}
+                {safeHttpUrl(project.repository_url) && <a href={safeHttpUrl(project.repository_url)} target="_blank" rel="noopener noreferrer" className="text-sky-400 underline">Repository</a>}
+                {safeHttpUrl(project.production_url) && <a href={safeHttpUrl(project.production_url)} target="_blank" rel="noopener noreferrer" className="text-sky-400 underline">Live app</a>}
               </span>
             </div>
           </article>
@@ -404,7 +405,7 @@ export default function WorkspacePanel() {
                 <p className="font-medium text-sm">{githubSummary.full_name}</p>
                 <p className="text-xs text-gray-500">{githubSummary.description || "No description"} · {githubSummary.language || "Language not detected"}</p>
               </div>
-              <a href={githubSummary.html_url} target="_blank" rel="noreferrer" className="text-xs text-sky-400 underline">Open</a>
+              {safeHttpUrl(githubSummary.html_url) && <a href={safeHttpUrl(githubSummary.html_url)} target="_blank" rel="noopener noreferrer" className="text-xs text-sky-400 underline">Open</a>}
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs text-gray-400">
               <span>Default branch: {githubSummary.default_branch}</span>
@@ -413,12 +414,12 @@ export default function WorkspacePanel() {
             <div className="space-y-2">
               <p className="text-xs font-medium text-gray-300">Open pull requests ({githubPulls.length})</p>
               {githubPulls.length === 0 && <p className="text-xs text-gray-500">No open pull requests.</p>}
-              {githubPulls.map((pull) => <a key={pull.number} href={pull.html_url} target="_blank" rel="noreferrer" className="block rounded-lg border border-gray-800 p-2 text-xs"><span className="text-gray-500">#{pull.number}</span> {pull.title}</a>)}
+              {githubPulls.map((pull) => safeHttpUrl(pull.html_url) ? <a key={pull.number} href={safeHttpUrl(pull.html_url)} target="_blank" rel="noopener noreferrer" className="block rounded-lg border border-gray-800 p-2 text-xs"><span className="text-gray-500">#{pull.number}</span> {pull.title}</a> : <div key={pull.number} className="block rounded-lg border border-gray-800 p-2 text-xs"><span className="text-gray-500">#{pull.number}</span> {pull.title}</div>)}
             </div>
             <div className="space-y-2">
               <p className="text-xs font-medium text-gray-300">Recent workflow runs</p>
               {githubRuns.length === 0 && <p className="text-xs text-gray-500">No workflow runs returned.</p>}
-              {githubRuns.slice(0, 5).map((run) => <a key={run.id} href={run.html_url} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 rounded-lg border border-gray-800 p-2 text-xs"><span className="truncate">{run.display_title || run.name}</span><span className={run.conclusion === "success" ? "text-emerald-400" : run.conclusion === "failure" ? "text-red-400" : "text-gray-400"}>{run.conclusion || run.status}</span></a>)}
+              {githubRuns.slice(0, 5).map((run) => safeHttpUrl(run.html_url) ? <a key={run.id} href={safeHttpUrl(run.html_url)} target="_blank" rel="noopener noreferrer" className="flex items-center justify-between gap-2 rounded-lg border border-gray-800 p-2 text-xs"><span className="truncate">{run.display_title || run.name}</span><span className={run.conclusion === "success" ? "text-emerald-400" : run.conclusion === "failure" ? "text-red-400" : "text-gray-400"}>{run.conclusion || run.status}</span></a> : <div key={run.id} className="flex items-center justify-between gap-2 rounded-lg border border-gray-800 p-2 text-xs"><span className="truncate">{run.display_title || run.name}</span><span className={run.conclusion === "success" ? "text-emerald-400" : run.conclusion === "failure" ? "text-red-400" : "text-gray-400"}>{run.conclusion || run.status}</span></div>)}
             </div>
           </div>
         )}

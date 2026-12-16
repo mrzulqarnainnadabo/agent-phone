@@ -91,3 +91,33 @@ The default placeholder values intentionally do not permit login. Configure real
 The current `main` branch still uses the previous bearer-token contract. This branch changes the API authentication contract. Do not merge or deploy it until the new backend environment variables are configured and the frontend/API pair are deployed together under an approved change window.
 
 Production deployment, credential changes, and merging to `main` remain separate approval decisions.
+
+## Database migration, backup, and recovery
+
+`init_db()` runs at API startup and is safe to run repeatedly. It adds missing columns, creates missing tables and indexes, and enables SQLite WAL mode once. WAL mode is a persistent database setting; connections use a 5-second busy timeout for concurrent writes.
+
+Before deploying this branch over an existing database:
+
+1. Stop API writes or wait for an idle time.
+2. Back up the whole `DATA_DIR`: copy `agent_phone.db`, plus `agent_phone.db-wal` and `agent_phone.db-shm` if they exist, or use `sqlite3 agent_phone.db ".backup 'agent_phone.backup.db'"`.
+3. Keep the backup until sign-in, approvals, workspace records, and chat history have been checked.
+
+Legacy approval behaviour:
+
+- Existing approval rows get new payload-hash and expiry columns.
+- A legacy `pending` approval has no verifiable payload hash. Migration marks it `expired` with a note that asks the owner to create a new proposal. It cannot be approved.
+- Already-decided legacy approvals keep their decision and receive a computed hash and expiry.
+- New approvals bind an immutable JSON payload hash and expire after the configured TTL (24 hours by default). Approval consumption stays single-use and atomic.
+
+Recovery:
+
+1. Stop the API service.
+2. Restore the backed-up database files into `DATA_DIR`.
+3. Remove leftover `-wal` and `-shm` files only when they are not part of the backup.
+4. Start the API and check `/ready`, sign-in, and read access.
+
+## Residual session-storage risk
+
+The browser stores the signed session token in `sessionStorage`. This is not risk-free. A script injection that runs in the page origin could read the token until it expires or the owner signs out. The nonce Content Security Policy, strict URL validation, and lack of raw HTML rendering reduce this exposure, but they do not eliminate it.
+
+An HttpOnly cookie would stop page scripts from reading the token. It is not a small change for the current separate Netlify frontend and API origin: it needs `SameSite=None; Secure` cross-site cookies, credentialed CORS with an exact origin (no wildcard), CSRF tokens or origin checks on state-changing routes, and a compatible logout flow. Do not switch authentication to cookies without that migration plan and a paired frontend/API release. Keep `SESSION_TTL_SECONDS` short until then.
