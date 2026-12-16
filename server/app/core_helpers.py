@@ -103,6 +103,7 @@ async def get_db():
     db = await aiosqlite.connect(DB_PATH)
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA foreign_keys = ON")
+    await db.execute("PRAGMA busy_timeout = 5000")
     return db
 
 def now_iso(): return datetime.now(timezone.utc).isoformat()
@@ -114,6 +115,10 @@ async def log_event(db, goal_id, event_type, actor_type="system", actor_id=None,
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        # WAL is a persistent database setting; enable it once during startup migration.
+        await db.execute("PRAGMA journal_mode = WAL")
+        await db.execute("PRAGMA synchronous = NORMAL")
+        await db.execute("PRAGMA busy_timeout = 5000")
         await db.executescript("""
             CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT, created_at TEXT, updated_at TEXT);
             CREATE TABLE IF NOT EXISTS revoked_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, revoked_at TEXT NOT NULL);
@@ -234,15 +239,16 @@ class HandoffNote(BaseModel):
 async def reserve_model_call(db, thread_id: str, model: str) -> str:
     now = datetime.now(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-    cur = await db.execute("SELECT COUNT(*) AS count FROM model_call_usage WHERE created_at>=?", (day_start,))
-    count = (await cur.fetchone())["count"]
-    if count >= MODEL_DAILY_CALL_LIMIT:
-        raise HTTPException(429, "Daily AI call limit reached; increase MODEL_DAILY_CALL_LIMIT deliberately or try again tomorrow")
     call_id = f"mdl-{uuid.uuid4().hex[:12]}"
-    await db.execute(
-        "INSERT INTO model_call_usage (id,thread_id,model,status,created_at) VALUES (?,?,?,?,?)",
-        (call_id, thread_id, model, "reserved", now.isoformat()),
+    # One atomic statement so concurrent connections cannot both pass the count check.
+    cur = await db.execute(
+        "INSERT INTO model_call_usage (id,thread_id,model,status,created_at) "
+        "SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM model_call_usage WHERE created_at>=?) < ?",
+        (call_id, thread_id, model, "reserved", now.isoformat(), day_start, MODEL_DAILY_CALL_LIMIT),
     )
+    if cur.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(429, "Daily AI call limit reached; increase MODEL_DAILY_CALL_LIMIT deliberately or try again tomorrow")
     await db.commit()
     return call_id
 
