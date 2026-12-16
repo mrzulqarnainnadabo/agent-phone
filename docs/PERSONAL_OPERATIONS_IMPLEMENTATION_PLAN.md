@@ -67,7 +67,7 @@ Repository inspection found:
 - [x] Replace browser-exposed shared API token with password login and short-lived HMAC-signed owner sessions; token is stored in sessionStorage, not in build-time configuration.
 - [x] Add SQLite-backed login-attempt tracking and rate-limit repeated failed password attempts.
 - [x] Add server-side session revocation on sign-out; revoked token hashes are stored server-side and checked on protected requests.
-- [ ] Complete XSS/sessionStorage review and enforce a stricter Content Security Policy before enabling privileged tools.
+- [x] Complete XSS/sessionStorage review and enforce a stricter Content Security Policy before enabling privileged tools. (Nonce-based CSP in `client/middleware.ts`; public http(s)-only URL validation on project and evidence links; no raw HTML rendering; session token remains in sessionStorage. Residual exposure and the HttpOnly cookie migration option are documented in `docs/DEPLOY.md`.)
 - [x] Keep owner password, session signing secret, and provider credentials server-side only.
 - Add CSRF protection where cookie sessions are used, secure cookie flags, rate limits, and security headers.
 - Harden approval lifecycle: validate pending state, action type/level, actor, expiry, immutable payload hash, and single-use execution.
