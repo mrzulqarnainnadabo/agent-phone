@@ -191,6 +191,8 @@ def register_core_more(app: FastAPI) -> None:
                 "INSERT INTO messages (id,thread_id,role,content,created_at) VALUES (?,?,?,?,?)",
                 (f"msg-{uuid.uuid4().hex[:8]}", thread_id, "user", req.message, now),
             )
+            # Release the SQLite write lock before any slow model or tool network call.
+            await db.commit()
             history_cur = await db.execute(
                 "SELECT role,content FROM messages WHERE thread_id=? ORDER BY rowid DESC LIMIT 20",
                 (thread_id,),
@@ -274,6 +276,7 @@ def register_core_more(app: FastAPI) -> None:
                              json.dumps(arguments, ensure_ascii=False)[:4000],
                              "success" if result is not None and "error" not in result else "rejected", now_iso()),
                         )
+                        await db.commit()
                         serialized_result = json.dumps(result, ensure_ascii=False)
                         result_limit = min(6000, remaining_tool_chars)
                         if len(serialized_result) > result_limit:
