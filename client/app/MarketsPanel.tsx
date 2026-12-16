@@ -128,7 +128,9 @@ export default function MarketsPanel() {
       )}
       <div className="flex gap-2">
         <input value={addId} onChange={(e) => setAddId(e.target.value)} placeholder="Asset id (bitcoin, ethereum, solana)" className="flex-1 bg-gray-900 border border-gray-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-sky-500" />
-        <button onClick={add} disabled={loading || !addId.trim()} className="bg-sky-600 disabled:opacity-40 text-white text-sm px-3 py-2 rounded-xl font-medium">Add</button>
+        <button onClick={add} disabled={loading || !addId.trim()} className="bg-sky-600 disabled:opacity-40 text-white text-sm px-3 py-2 rounded-xl font-medium">
+          Add
+        </button>
       </div>
       {loading && <p className="text-sm text-gray-400">Loading…</p>}
       {!loading && watchlist.length === 0 && !error && (
