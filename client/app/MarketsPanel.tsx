@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { expireSession, getSessionToken } from "./auth";
+import { safeHttpUrl } from "./url";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -127,9 +128,7 @@ export default function MarketsPanel() {
       )}
       <div className="flex gap-2">
         <input value={addId} onChange={(e) => setAddId(e.target.value)} placeholder="Asset id (bitcoin, ethereum, solana)" className="flex-1 bg-gray-900 border border-gray-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-sky-500" />
-        <button onClick={add} disabled={loading || !addId.trim()} className="bg-sky-600 disabled:opacity-40 text-white text-sm px-3 py-2 rounded-xl font-medium">
-          Add
-        </button>
+        <button onClick={add} disabled={loading || !addId.trim()} className="bg-sky-600 disabled:opacity-40 text-white text-sm px-3 py-2 rounded-xl font-medium">Add</button>
       </div>
       {loading && <p className="text-sm text-gray-400">Loading…</p>}
       {!loading && watchlist.length === 0 && !error && (
@@ -165,7 +164,7 @@ export default function MarketsPanel() {
           </div>
           <div className="text-2xl font-semibold">${selected.quote.price_usd.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
           <div className="text-xs text-gray-500">As of {new Date(selected.quote.as_of).toLocaleString()}{selected.quote.is_stale ? " · STALE" : ""}</div>
-          <a href={selected.quote.source_url} target="_blank" rel="noreferrer" className="text-xs text-sky-500 underline break-all">{selected.quote.source_url}</a>
+          {safeHttpUrl(selected.quote.source_url) && <a href={safeHttpUrl(selected.quote.source_url)} target="_blank" rel="noopener noreferrer" className="text-xs text-sky-500 underline break-all">{selected.quote.source_url}</a>}
           {selected.notes && <p className="text-xs text-gray-400">{selected.notes}</p>}
           <p className="text-[11px] text-gray-600">Not financial advice. No trading from this app.</p>
         </div>

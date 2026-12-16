@@ -1,6 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
+// Required for the per-request CSP nonce set in middleware.ts to reach the script tags.
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Agent Phone",
   description: "Your personal AI agent workspace — built for phone",

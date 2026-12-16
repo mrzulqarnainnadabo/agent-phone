@@ -37,7 +37,7 @@ Built to sell to individuals and organizations — without Vercel/Supabase lock-
 - [x] Bounded model-driven GitHub read-only tool calling with server-side allowlist and audit records
 
 ### Not yet production-ready
-- [ ] Complete XSS/sessionStorage review and enforce a stricter Content Security Policy before enabling external tools
+- [x] XSS/sessionStorage review: nonce-based Content Security Policy, public http(s)-only link validation, and no raw HTML rendering; residual sessionStorage exposure is documented in `docs/DEPLOY.md`
 - [ ] Add real write-tool execution only after end-to-end approval and security review
 - [ ] Typed tool registry and real tool execution after approval
 - [ ] Verified engineering workflows: repository changes, branch/PR creation and test execution after write-action approval gates
