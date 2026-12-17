@@ -92,6 +92,29 @@ The current `main` branch still uses the previous bearer-token contract. This br
 
 Production deployment, credential changes, and merging to `main` remain separate approval decisions.
 
+### Coordinated cutover sequence
+
+The old and new authentication contracts do not run side by side. The old frontend cannot sign in to the new API, and the new frontend cannot sign in to the old API. Expect a short sign-in outage during the switch and do it when the owner does not need the app.
+
+1. Confirm the backup from the previous section exists and is readable.
+2. Set the backend variables on the existing API service: `APP_LOGIN_PASSWORD`, `SESSION_SECRET`, `SESSION_TTL_SECONDS`, `APP_ENV=production`, `CORS_ORIGINS`, and `DATA_DIR`. Keep `CORS_ORIGINS` exact. It must contain the production PWA origin, for example `https://agent-phone.netlify.app`. If a second Netlify site serves the same repo, list only the origin(s) that must stay trusted.
+3. Deploy the API and wait for `/health` and `/ready` to return 200. Startup runs `init_db()` and changes legacy pending approvals to `expired`.
+4. Immediately deploy the frontend build from the same release commit. Confirm the build uses the intended `NEXT_PUBLIC_API_URL`; changing it later needs another build.
+5. Sign in, create one test project and task, reload to confirm persistence, then check logout and session expiry.
+
+Netlify deploy previews are not covered by the production `CORS_ORIGINS` list. They also bake the site-level `NEXT_PUBLIC_API_URL` at build time. Do not point deploy previews at the production API; use an isolated preview API and a preview-scoped `NEXT_PUBLIC_API_URL` value for any preview that needs sign-in or data tests.
+
+### Rollback
+
+If sign-in, data access, or the API health check fails after the cutover:
+
+1. Stop the API service.
+2. Restore the previous API deploy and the previous frontend deploy, or roll the frontend back after the API rollback so the old pair is active again.
+3. If the database must return to its pre-cutover state, restore the backup files into `DATA_DIR` as described below. This also restores legacy pending approvals that the new startup migration marked `expired`.
+4. Start the API and confirm `/ready`, then test sign-in on the previous frontend contract.
+
+The new tables and columns are additive, but the legacy pending-approval status change is not reversible without the backup. Keep the backup until the new pair has been verified.
+
 ## Database migration, backup, and recovery
 
 `init_db()` runs at API startup and is safe to run repeatedly. It adds missing columns, creates missing tables and indexes, and enables SQLite WAL mode once. WAL mode is a persistent database setting; connections use a 5-second busy timeout for concurrent writes.
