@@ -124,6 +124,42 @@ def register_core(app: FastAPI) -> None:
         finally:
             await db.close()
 
+    @app.get("/api/v1/approvals/{approval_id}")
+    async def get_approval(approval_id: str, _auth=Depends(require_auth)):
+        db = await get_db()
+        try:
+            row = await (await db.execute("SELECT * FROM approvals WHERE id=?", (approval_id,))).fetchone()
+            if not row:
+                raise HTTPException(404, "Approval not found")
+            result = dict(row)
+            payload_verified = False
+            payload_error = None
+            try:
+                if not row["action_payload_json"] or not row["payload_hash"] or not row["expires_at"]:
+                    payload_error = "Approval is not bound to a verifiable action payload"
+                else:
+                    payload = json.loads(row["action_payload_json"])
+                    if not isinstance(payload, dict):
+                        payload_error = "Stored action payload is not a JSON object"
+                    else:
+                        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                        computed_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+                        if not hmac.compare_digest(computed_hash, row["payload_hash"]):
+                            payload_error = "Stored action payload does not match its hash"
+                        else:
+                            expiry = datetime.fromisoformat(row["expires_at"])
+                            if expiry.tzinfo is None:
+                                expiry = expiry.replace(tzinfo=timezone.utc)
+                            payload_verified = True
+                            result["payload_expired"] = expiry <= datetime.now(timezone.utc)
+            except (ValueError, TypeError, json.JSONDecodeError):
+                payload_error = "Stored action payload or expiry is invalid"
+            result["payload_verified"] = payload_verified
+            result["payload_error"] = payload_error
+            return result
+        finally:
+            await db.close()
+
     @app.post("/api/v1/approvals")
     async def create_approval(body: ApprovalCreate, _auth=Depends(require_auth)):
         db = await get_db()

@@ -76,6 +76,7 @@ class ActionSpec:
     action_type: str
     required_capability: str
     required_level: str
+    policy_field: str
     payload_model: type[BaseModel]
     executor: object
 
@@ -147,6 +148,7 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
         action_type="workspace.create_task",
         required_capability="workspace",
         required_level="consequential",
+        policy_field="consequential_action",
         payload_model=CreateTaskActionPayload,
         executor=_execute_workspace_create_task,
     ),
@@ -257,6 +259,12 @@ async def execute_approved_action(
                 "Action type is not registered for execution",
                 "unsupported_action",
             )
+        if row["action_level"] != spec.required_level:
+            raise ApprovalConsumeError(
+                409,
+                "Approval action level does not match the registered action",
+                "action_level_mismatch",
+            )
 
         try:
             validated = spec.payload_model.model_validate(payload)
@@ -293,6 +301,37 @@ async def execute_approved_action(
                 403,
                 "Agent does not have the required permission",
                 "permission_denied",
+            )
+
+        policy_row = await (await db.execute(
+            "SELECT * FROM approval_policies WHERE agent_id=?",
+            (row["agent_id"],),
+        )).fetchone()
+        if policy_row is None:
+            raise ApprovalConsumeError(
+                403,
+                "Approval policy is missing for this agent",
+                "policy_missing",
+            )
+        try:
+            policy_decision = policy_row[spec.policy_field]
+        except (IndexError, KeyError):
+            raise ApprovalConsumeError(
+                403,
+                "Approval policy configuration is invalid",
+                "policy_invalid",
+            )
+        if policy_decision not in ("allow", "ask", "deny"):
+            raise ApprovalConsumeError(
+                403,
+                "Approval policy configuration is invalid",
+                "policy_invalid",
+            )
+        if policy_decision == "deny":
+            raise ApprovalConsumeError(
+                403,
+                "Approval policy denies this action",
+                "policy_denied",
             )
 
         if task_body.project_id:
