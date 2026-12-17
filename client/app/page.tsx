@@ -11,6 +11,11 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 type Tab = "home" | "workspace" | "agents" | "goals" | "approvals" | "markets";
 type Agent = { id: string; name: string; handle: string; purpose: string; personality?: string; status: string; approval_mode: string };
 type Approval = { id: string; agent_id: string; title: string; description: string; proposed_output?: string; status: string; created_at: string };
+type ApprovalDetail = Approval & {
+  action_type?: string; action_level?: string; action_payload_json?: string | null;
+  payload_hash?: string | null; expires_at?: string | null;
+  payload_verified?: boolean; payload_error?: string | null; payload_expired?: boolean;
+};
 type Goal = { id: string; title: string; description?: string; status: string; created_at: string; updated_at: string; agents?: GoalAgent[] };
 type GoalAgent = { agent_id: string; name: string; handle: string; role: string; joined_at: string };
 type Handoff = { id: string; goal_id: string; from_agent_id: string; from_handle: string; to_agent_id: string; to_handle: string; title: string; instruction: string; context?: string; status: string; created_at: string; completed_at?: string };
@@ -119,7 +124,9 @@ export default function Home() {
       const result = await api(`/api/v1/approvals/${id}/${action}`, { method: "POST", body: JSON.stringify({ note: action === "approve" ? "Approved" : "Rejected" }) });
       setApprovalNotice(action === "approve" && result.execution_status === "not_executed" ? "Approval recorded. No external action has been executed." : action === "approve" ? "Approval recorded." : "Proposal rejected.");
       await loadApprovals();
-    } catch (e) { console.error(e); } finally { setLoading(false); }
+    } catch (e) {
+      setApprovalNotice(e instanceof Error ? e.message : "Could not record approval decision.");
+    } finally { setLoading(false); }
   }
 
   async function simulateProposal() {
@@ -199,18 +206,10 @@ export default function Home() {
               <h1 className="text-lg font-semibold">Approvals</h1>
               <button onClick={simulateProposal} disabled={loading} className="text-xs bg-gray-800 border border-gray-700 px-3 py-1.5 rounded-full">Simulate proposal</button>
             </div>
-            <p className="text-xs text-gray-500">Approving records authorization for the exact proposed action. It does not send, publish, merge or execute anything in this version.</p>
+            <p className="text-xs text-gray-500">Review the exact stored payload before you approve. Execution is a separate server step that uses only that stored payload.</p>
             {approvalNotice && <p role="status" className="rounded-xl border border-gray-700 bg-gray-900 p-3 text-xs text-gray-300">{approvalNotice}</p>}
             {approvals.map((a) => (
-              <div key={a.id} className="bg-gray-900 border border-gray-800 rounded-2xl p-4 space-y-2">
-                <div className="font-medium">{a.title}</div>
-                <p className="text-sm text-gray-400">{a.description}</p>
-                {a.proposed_output && <pre className="text-xs bg-gray-950 p-2 rounded-xl whitespace-pre-wrap">{a.proposed_output}</pre>}
-                <div className="flex gap-2">
-                  <button onClick={() => decideApproval(a.id, "reject")} className="flex-1 py-2 rounded-xl border border-gray-700 text-sm">Reject</button>
-                  <button onClick={() => decideApproval(a.id, "approve")} className="flex-1 py-2 rounded-xl bg-sky-600 text-sm">Authorize proposal</button>
-                </div>
-              </div>
+              <ApprovalCard key={a.id} approval={a} busy={loading} onDecide={decideApproval} />
             ))}
           </div>
         )}
@@ -228,6 +227,93 @@ export default function Home() {
           </button>
         ))}
       </nav>
+    </div>
+  );
+}
+
+function ApprovalCard({ approval, busy, onDecide }: { approval: Approval; busy: boolean; onDecide: (id: string, action: "approve" | "reject") => void }) {
+  const [detail, setDetail] = useState<ApprovalDetail | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [loadingDetail, setLoadingDetail] = useState(true);
+  const [reviewed, setReviewed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingDetail(true); setLoadError(""); setDetail(null); setReviewed(false);
+    api(`/api/v1/approvals/${approval.id}`)
+      .then((data: ApprovalDetail) => { if (!cancelled) setDetail(data); })
+      .catch((err: unknown) => { if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load the exact action payload"); })
+      .finally(() => { if (!cancelled) setLoadingDetail(false); });
+    return () => { cancelled = true; };
+  }, [approval.id]);
+
+  let parsedPayload: Record<string, unknown> | null = null;
+  let parseError = "";
+  if (detail?.action_payload_json) {
+    try {
+      const value = JSON.parse(detail.action_payload_json);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        parsedPayload = value as Record<string, unknown>;
+      } else {
+        parseError = "Stored action payload is not a JSON object.";
+      }
+    } catch {
+      parseError = "Stored action payload is not valid JSON.";
+    }
+  }
+  const errorMessage = loadError || detail?.payload_error || parseError;
+  const payloadReady = Boolean(
+    !loadingDetail && detail && detail.payload_verified === true && !detail.payload_expired && parsedPayload && !parseError
+  );
+
+  return (
+    <div className="bg-gray-900 border border-gray-800 rounded-2xl p-4 space-y-3">
+      <div className="font-medium">{approval.title}</div>
+      <p className="text-sm text-gray-400">{approval.description}</p>
+      {loadingDetail && <p className="text-xs text-gray-500">Loading exact action payload…</p>}
+      {errorMessage && (
+        <p role="alert" className="rounded-xl border border-red-900 bg-red-950/40 p-3 text-xs text-red-200">
+          {errorMessage} Approval is disabled until the exact payload can be verified.
+        </p>
+      )}
+      {detail && !loadingDetail && (
+        <div className="space-y-2">
+          <dl className="grid grid-cols-1 gap-2 rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs">
+            <div><dt className="text-gray-500">Action type</dt><dd className="break-words text-gray-200">{detail.action_type || "—"}</dd></div>
+            <div><dt className="text-gray-500">Action level</dt><dd className="break-words text-gray-200">{detail.action_level || "—"}</dd></div>
+            <div><dt className="text-gray-500">Expires at</dt><dd className="break-words text-gray-200">{detail.expires_at || "—"}</dd></div>
+            <div><dt className="text-gray-500">Payload hash</dt><dd className="break-all text-gray-200">{detail.payload_hash || "—"}</dd></div>
+          </dl>
+          {parsedPayload && (
+            <dl className="space-y-2 rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs">
+              {Object.keys(parsedPayload).map((key) => {
+                const value = parsedPayload![key];
+                const rendered = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+                return (
+                  <div key={key}>
+                    <dt className="text-gray-500">{key}</dt>
+                    <dd className="whitespace-pre-wrap break-words text-gray-200">{rendered}</dd>
+                  </div>
+                );
+              })}
+            </dl>
+          )}
+          <div className="space-y-1">
+            <p className="text-xs text-gray-500">Exact stored payload (canonical JSON)</p>
+            <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-xl bg-gray-950 p-3 text-xs text-gray-200">{detail.action_payload_json || ""}</pre>
+          </div>
+        </div>
+      )}
+      {payloadReady && (
+        <label className="flex items-start gap-2 text-xs text-gray-300">
+          <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} className="mt-0.5" />
+          <span>I reviewed this exact action payload, action type, hash and expiry.</span>
+        </label>
+      )}
+      <div className="flex gap-2">
+        <button onClick={() => onDecide(approval.id, "reject")} disabled={busy} className="flex-1 py-2 rounded-xl border border-gray-700 text-sm disabled:opacity-40">Reject</button>
+        <button onClick={() => onDecide(approval.id, "approve")} disabled={busy || !payloadReady || !reviewed} className="flex-1 py-2 rounded-xl bg-sky-600 text-sm disabled:opacity-40">Authorize proposal</button>
+      </div>
     </div>
   );
 }
