@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { expireSession, getSessionToken } from "./auth";
+import { safeHttpUrl } from "./url";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const AUTH_TOKEN = process.env.NEXT_PUBLIC_APP_AUTH_TOKEN || "dev-token-change-me";
 
 type CryptoQuote = {
   asset_id: string;
@@ -37,11 +38,12 @@ async function api(path: string, options: RequestInit = {}) {
     ...options,
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${AUTH_TOKEN}`,
+      Authorization: `Bearer ${getSessionToken()}`,
       ...(options.headers || {}),
     },
   });
   if (!res.ok) {
+    if (res.status === 401) expireSession();
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail?.detail || err.detail || `HTTP ${res.status}`);
   }
@@ -164,7 +166,7 @@ export default function MarketsPanel() {
           </div>
           <div className="text-2xl font-semibold">${selected.quote.price_usd.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
           <div className="text-xs text-gray-500">As of {new Date(selected.quote.as_of).toLocaleString()}{selected.quote.is_stale ? " · STALE" : ""}</div>
-          <a href={selected.quote.source_url} target="_blank" rel="noreferrer" className="text-xs text-sky-500 underline break-all">{selected.quote.source_url}</a>
+          {safeHttpUrl(selected.quote.source_url) && <a href={safeHttpUrl(selected.quote.source_url)} target="_blank" rel="noopener noreferrer" className="text-xs text-sky-500 underline break-all">{selected.quote.source_url}</a>}
           {selected.notes && <p className="text-xs text-gray-400">{selected.notes}</p>}
           <p className="text-[11px] text-gray-600">Not financial advice. No trading from this app.</p>
         </div>
