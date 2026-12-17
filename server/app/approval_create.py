@@ -10,6 +10,16 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class ApprovalConsumeError(Exception):
+    """Raised when an approval cannot be verified or consumed."""
+
+    def __init__(self, status_code: int, detail: str, code: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+        self.code = code
+
+
 async def create_pending_approval(
     db,
     *,
@@ -62,20 +72,42 @@ async def create_pending_approval(
     return dict(row) if row else {"id": approval_id, "status": "pending"}
 
 
+async def validate_approved_action_in_tx(
+    db,
+    *,
+    approval_id: str,
+    expected_payload_hash: Optional[str] = None,
+    expected_agent_id: Optional[str] = None,
+) -> tuple[dict, dict]:
+    """Load and verify an approved action inside the caller's transaction.
 
-async def consume_approved_action(db, *, approval_id: str, expected_payload_hash: str) -> dict:
-    """Atomically consume one approved, unexpired action bound to the expected payload hash."""
+    Performs no commit or rollback. Raises ApprovalConsumeError on any failure.
+    """
     row = await (await db.execute("SELECT * FROM approvals WHERE id=?", (approval_id,))).fetchone()
     if not row:
-        raise HTTPException(404, "Approval not found")
+        raise ApprovalConsumeError(404, "Approval not found", "approval_not_found")
+    if expected_agent_id is not None and row["agent_id"] != expected_agent_id:
+        raise ApprovalConsumeError(
+            403,
+            "Approval belongs to a different agent",
+            "approval_agent_mismatch",
+        )
     if row["status"] != "approved":
-        raise HTTPException(409, "Action has not been approved")
+        raise ApprovalConsumeError(409, "Action has not been approved", "approval_not_approved")
     if row["executed_at"]:
-        raise HTTPException(409, "Approval has already been consumed")
+        raise ApprovalConsumeError(409, "Approval has already been consumed", "approval_already_consumed")
     if not row["action_payload_json"] or not row["payload_hash"] or not row["expires_at"]:
-        raise HTTPException(409, "Approval is not bound to a verifiable action payload")
-    if not hmac.compare_digest(row["payload_hash"], expected_payload_hash):
-        raise HTTPException(409, "Approved action payload does not match the requested execution")
+        raise ApprovalConsumeError(
+            409,
+            "Approval is not bound to a verifiable action payload",
+            "payload_not_bound",
+        )
+    if expected_payload_hash is not None and not hmac.compare_digest(row["payload_hash"], expected_payload_hash):
+        raise ApprovalConsumeError(
+            409,
+            "Approved action payload does not match the requested execution",
+            "payload_mismatch",
+        )
     try:
         payload = json.loads(row["action_payload_json"])
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -84,23 +116,58 @@ async def consume_approved_action(db, *, approval_id: str, expected_payload_hash
         if expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise HTTPException(409, "Approved action payload is invalid") from exc
+        raise ApprovalConsumeError(409, "Approved action payload is invalid", "invalid_payload") from exc
+    if not isinstance(payload, dict):
+        raise ApprovalConsumeError(409, "Approved action payload is invalid", "invalid_payload")
     if not hmac.compare_digest(digest, row["payload_hash"]):
-        raise HTTPException(409, "Approved action payload has been altered")
+        raise ApprovalConsumeError(409, "Approved action payload has been altered", "payload_altered")
     if expiry <= datetime.now(timezone.utc):
-        await db.execute(
-            "UPDATE approvals SET status='expired', decided_at=?, decision_note=? WHERE id=? AND status='approved' AND executed_at IS NULL",
-            (now_iso(), "Approval expired before execution.", approval_id),
-        )
-        await db.commit()
-        raise HTTPException(409, "Approval has expired")
+        raise ApprovalConsumeError(409, "Approval has expired", "expired")
+    return dict(row), payload
+
+
+async def consume_verified_approval_in_tx(db, *, approval_id: str, payload_hash: str) -> None:
+    """Consume an approval inside the caller's transaction without committing."""
     cur = await db.execute(
         "UPDATE approvals SET executed_at=? WHERE id=? AND status='approved' AND executed_at IS NULL AND payload_hash=?",
-        (now_iso(), approval_id, expected_payload_hash),
+        (now_iso(), approval_id, payload_hash),
     )
     if cur.rowcount != 1:
-        await db.rollback()
-        raise HTTPException(409, "Approval was already consumed")
+        raise ApprovalConsumeError(409, "Approval was already consumed", "approval_already_consumed")
+
+
+async def consume_approved_action(db, *, approval_id: str, expected_payload_hash: str) -> dict:
+    """Atomically consume one approved, unexpired action bound to the expected payload hash."""
+    started_transaction = False
+    if not db.in_transaction:
+        await db.execute("BEGIN IMMEDIATE")
+        started_transaction = True
+    try:
+        row, payload = await validate_approved_action_in_tx(
+            db,
+            approval_id=approval_id,
+            expected_payload_hash=expected_payload_hash,
+        )
+        await consume_verified_approval_in_tx(
+            db,
+            approval_id=approval_id,
+            payload_hash=row["payload_hash"],
+        )
+    except ApprovalConsumeError as exc:
+        if exc.code == "expired":
+            await db.execute(
+                "UPDATE approvals SET status='expired', decided_at=?, decision_note=? "
+                "WHERE id=? AND status='approved' AND executed_at IS NULL",
+                (now_iso(), "Approval expired before execution.", approval_id),
+            )
+            await db.commit()
+        elif started_transaction:
+            await db.rollback()
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except Exception:
+        if started_transaction:
+            await db.rollback()
+        raise
     await db.commit()
     return payload
 

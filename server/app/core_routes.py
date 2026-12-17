@@ -14,6 +14,8 @@ from app.core_helpers import (
 )
 import uuid
 from app.approval_create import create_pending_approval
+from app.action_executor import execute_approved_action
+from app.workspace import ensure_workspace_tables
 
 def register_core(app: FastAPI) -> None:
     @app.on_event("startup")
@@ -251,3 +253,12 @@ def register_core(app: FastAPI) -> None:
     @app.post("/api/v1/approvals/{approval_id}/reject")
     async def reject(approval_id: str, body: ApprovalDecision, _auth=Depends(require_auth)):
         return await _decide_approval(approval_id, "rejected", body.note)
+
+    @app.post("/api/v1/approvals/{approval_id}/execute")
+    async def execute_approval(approval_id: str, _auth=Depends(require_auth)):
+        db = await get_db()
+        try:
+            await ensure_workspace_tables(db)
+            return await execute_approved_action(db, approval_id=approval_id)
+        finally:
+            await db.close()
