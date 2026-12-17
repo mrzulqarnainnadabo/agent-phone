@@ -18,7 +18,8 @@ def round_currency(amount: float) -> str:
     """Return an amount formatted to two decimal places.
 
     Required contract: decimal arithmetic with ROUND_HALF_UP semantics.
-    The current implementation is intentionally incorrect for some values.
+    It converts the amount to Decimal, quantizes it to two decimal places
+    using ROUND_HALF_UP, and returns the formatted string.
     """
     value = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{value:.2f}"
