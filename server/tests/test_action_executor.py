@@ -502,3 +502,186 @@ def test_audit_insertion_failure_rolls_back_task_and_approval_consumption(client
     assert stored["executed_at"] is None
     assert stored["execution_result_json"] is None
     assert _executions(approval["id"]) == []
+
+
+def _set_policy(agent_id, field="consequential_action", value="deny", ignore_check=False):
+    async def run():
+        db = await core_helpers.get_db()
+        try:
+            if ignore_check:
+                await db.execute("PRAGMA ignore_check_constraints = ON")
+            await db.execute(
+                f"UPDATE approval_policies SET {field}=? WHERE agent_id=?",
+                (value, agent_id),
+            )
+            await db.commit()
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def _delete_policy(agent_id):
+    asyncio.run(_execute_sql("DELETE FROM approval_policies WHERE agent_id=?", (agent_id,)))
+
+
+def test_approval_detail_exposes_exact_stored_payload_for_owner_review(client):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    payload = {
+        "title": "Review exact payload",
+        "description": "All fields must be visible before approval",
+        "project_id": None,
+        "priority": "high",
+        "due_date": "2026-12-31",
+        "assigned_agent_id": None,
+    }
+    approval = _create_approval(client, agent_id, payload)
+    stored = _approval(approval["id"])
+
+    response = client.get(f"/api/v1/approvals/{approval['id']}", headers=headers())
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["action_type"] == "workspace.create_task"
+    assert detail["action_level"] == "consequential"
+    assert detail["action_payload_json"] == stored["action_payload_json"]
+    assert detail["action_payload_json"] == approval["action_payload_json"]
+    assert json.loads(detail["action_payload_json"]) == payload
+    assert detail["payload_hash"] == stored["payload_hash"] == approval["payload_hash"]
+    assert detail["expires_at"] == stored["expires_at"] == approval["expires_at"]
+    assert detail["payload_verified"] is True
+    assert detail["payload_error"] is None
+    assert detail["payload_expired"] is False
+
+
+def test_approval_detail_requires_owner_authentication(client):
+    agent_id = _create_agent(client)
+    approval = _create_approval(client, agent_id)
+    response = client.get(f"/api/v1/approvals/{approval['id']}")
+    assert response.status_code == 401
+
+
+def test_approval_detail_reports_payload_integrity_failure(client):
+    agent_id = _create_agent(client)
+    approval = _create_approval(client, agent_id)
+    asyncio.run(_execute_sql(
+        "UPDATE approvals SET action_payload_json=? WHERE id=?",
+        (json.dumps({"title": "Changed after review"}), approval["id"]),
+    ))
+
+    response = client.get(f"/api/v1/approvals/{approval['id']}", headers=headers())
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["payload_verified"] is False
+    assert detail["payload_error"]
+
+
+def test_matching_action_level_executes(client):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    approval = _create_approval(client, agent_id)
+    _approve(client, approval["id"])
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 200, response.text
+    assert response.json()["execution_status"] == "executed"
+    assert _task_count() == 1
+
+
+@pytest.mark.parametrize("action_level", ["read", "draft"])
+def test_action_level_mismatch_is_rejected(client, action_level):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    approval = _create_approval(client, agent_id)
+    asyncio.run(_execute_sql(
+        "UPDATE approvals SET action_level=? WHERE id=?",
+        (action_level, approval["id"]),
+    ))
+    _approve(client, approval["id"])
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 409
+    assert _task_count() == 0
+    stored = _approval(approval["id"])
+    assert stored["executed_at"] is None
+    audits = _executions(approval["id"])
+    assert len(audits) == 1
+    assert audits[0]["status"] == "rejected"
+    assert audits[0]["failure_code"] == "action_level_mismatch"
+
+
+@pytest.mark.parametrize("policy_value", ["allow", "ask"])
+def test_permitted_policy_allows_execution(client, policy_value):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    _set_policy(agent_id, "consequential_action", policy_value)
+    approval = _create_approval(client, agent_id)
+    _approve(client, approval["id"])
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 200, response.text
+    assert _task_count() == 1
+
+
+def test_explicit_policy_deny_blocks_execution_and_cannot_be_bypassed(client):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    approval = _create_approval(client, agent_id)
+    _approve(client, approval["id"])
+    _set_policy(agent_id, "consequential_action", "deny")
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 403
+    assert _task_count() == 0
+    stored = _approval(approval["id"])
+    assert stored["status"] == "approved"
+    assert stored["executed_at"] is None
+    audits = _executions(approval["id"])
+    assert len(audits) == 1
+    assert audits[0]["status"] == "rejected"
+    assert audits[0]["failure_code"] == "policy_denied"
+
+    async def execute_directly():
+        db = await core_helpers.get_db()
+        try:
+            return await action_executor.execute_approved_action(
+                db,
+                approval_id=approval["id"],
+            )
+        finally:
+            await db.close()
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(execute_directly())
+    assert exc.value.status_code == 403
+    assert _task_count() == 0
+
+
+def test_missing_policy_fails_closed(client):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    approval = _create_approval(client, agent_id)
+    _approve(client, approval["id"])
+    _delete_policy(agent_id)
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 403
+    assert _task_count() == 0
+    assert _approval(approval["id"])["executed_at"] is None
+    audits = _executions(approval["id"])
+    assert audits[0]["failure_code"] == "policy_missing"
+
+
+def test_invalid_policy_fails_closed(client):
+    agent_id = _create_agent(client)
+    _grant(agent_id)
+    approval = _create_approval(client, agent_id)
+    _approve(client, approval["id"])
+    _set_policy(agent_id, "consequential_action", "invalid", ignore_check=True)
+
+    response = _execute(client, approval["id"])
+    assert response.status_code == 403
+    assert _task_count() == 0
+    assert _approval(approval["id"])["executed_at"] is None
+    audits = _executions(approval["id"])
+    assert audits[0]["failure_code"] == "policy_invalid"
