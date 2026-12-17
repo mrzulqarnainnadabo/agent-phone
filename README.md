@@ -82,7 +82,6 @@ python run.py
 cd client
 npm install
 NEXT_PUBLIC_API_URL=http://localhost:8000 \
-NEXT_PUBLIC_APP_AUTH_TOKEN=dev-token-change-me \
 npm run dev
 ```
 
@@ -112,7 +111,7 @@ Phone (PWA)
     │
     ▼
 Next.js 15 (mobile-first)
-    │  Bearer token
+    │  Owner session token
     ▼
 FastAPI
   ├── Agents + permissions + approval policies
